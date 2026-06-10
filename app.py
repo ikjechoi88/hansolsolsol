@@ -1,9 +1,9 @@
+import io
 import streamlit as st
 import yfinance as yf
 import pandas as pd
 import plotly.graph_objects as go
 import plotly.express as px
-from datetime import datetime, timedelta
 
 st.set_page_config(page_title="국내 주식 대시보드", page_icon="📈", layout="wide")
 
@@ -19,6 +19,23 @@ STOCKS = {
     "기아": "000270.KS",
     "셀트리온": "068270.KS",
 }
+
+
+def to_csv(df: pd.DataFrame) -> bytes:
+    return df.to_csv(index=True, encoding="utf-8-sig").encode("utf-8-sig")
+
+
+def to_excel(data: dict) -> bytes:
+    buf = io.BytesIO()
+    with pd.ExcelWriter(buf, engine="openpyxl") as writer:
+        for name, df in data.items():
+            df.to_excel(writer, sheet_name=name[:31])
+    return buf.getvalue()
+
+
+def fig_to_png(fig) -> bytes:
+    return fig.to_image(format="png", width=1200, height=500, scale=2)
+
 
 st.title("📈 국내 주식 대시보드")
 st.markdown("---")
@@ -49,7 +66,6 @@ def load_stock_data(tickers: dict, period: str):
         try:
             df = yf.download(ticker, period=period, progress=False, auto_adjust=True)
             if not df.empty:
-                # MultiIndex 컬럼 처리
                 if isinstance(df.columns, pd.MultiIndex):
                     df.columns = df.columns.get_level_values(0)
                 data[name] = df
@@ -83,7 +99,7 @@ def load_current_prices(tickers: dict):
     return pd.DataFrame(rows)
 
 
-# 현재가 테이블
+# ── 현재가 테이블 ──────────────────────────────────────────
 st.subheader("📊 주요 종목 현황")
 with st.spinner("데이터 불러오는 중..."):
     price_df = load_current_prices(STOCKS)
@@ -107,12 +123,29 @@ if not price_df.empty:
         .applymap(color_change, subset=["전일대비", "등락률(%)"])
     )
     st.dataframe(styled, use_container_width=True, height=420)
+
+    # 현재가 테이블 다운로드
+    col_csv, col_xlsx, _ = st.columns([1, 1, 5])
+    with col_csv:
+        st.download_button(
+            label="⬇ CSV 다운로드",
+            data=to_csv(price_df),
+            file_name="주요종목현황.csv",
+            mime="text/csv",
+        )
+    with col_xlsx:
+        st.download_button(
+            label="⬇ Excel 다운로드",
+            data=to_excel({"주요종목현황": price_df}),
+            file_name="주요종목현황.xlsx",
+            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        )
 else:
     st.warning("현재가 데이터를 불러오지 못했습니다.")
 
 st.markdown("---")
 
-# 등락률 막대 차트
+# ── 등락률 막대 차트 ──────────────────────────────────────
 if not price_df.empty:
     st.subheader("📉 등락률 비교")
     fig_bar = px.bar(
@@ -129,9 +162,17 @@ if not price_df.empty:
     fig_bar.update_layout(height=400, showlegend=False, coloraxis_showscale=False)
     st.plotly_chart(fig_bar, use_container_width=True)
 
+    st.download_button(
+        label="⬇ 등락률 차트 PNG 저장",
+        data=fig_to_png(fig_bar),
+        file_name="등락률비교.png",
+        mime="image/png",
+    )
+
 st.markdown("---")
 
-# 개별 종목 차트
+# ── 개별 종목 차트 ────────────────────────────────────────
+hist_data = {}
 if selected_stocks:
     st.subheader(f"📈 종목별 주가 차트 ({selected_period_label})")
     selected_tickers = {k: STOCKS[k] for k in selected_stocks}
@@ -186,9 +227,37 @@ if selected_stocks:
             col3.metric("기간 최고", f"{df['High'].max():,.0f}원")
             col4.metric("기간 최저", f"{df['Low'].min():,.0f}원")
 
+            # 개별 종목 다운로드
+            st.markdown("**데이터 다운로드**")
+            dl1, dl2, dl3, *_ = st.columns([1, 1, 1, 4])
+            with dl1:
+                st.download_button(
+                    label="⬇ CSV",
+                    data=to_csv(df),
+                    file_name=f"{name}_{selected_period_label}.csv",
+                    mime="text/csv",
+                    key=f"csv_{name}",
+                )
+            with dl2:
+                st.download_button(
+                    label="⬇ Excel",
+                    data=to_excel({name: df}),
+                    file_name=f"{name}_{selected_period_label}.xlsx",
+                    mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    key=f"xlsx_{name}",
+                )
+            with dl3:
+                st.download_button(
+                    label="⬇ PNG",
+                    data=fig_to_png(fig),
+                    file_name=f"{name}_{selected_period_label}.png",
+                    mime="image/png",
+                    key=f"png_{name}",
+                )
+
 st.markdown("---")
 
-# 종가 비교 (정규화)
+# ── 정규화 비교 차트 ──────────────────────────────────────
 if selected_stocks and hist_data:
     st.subheader("📊 종가 정규화 비교 (기간 시작=100)")
     fig_norm = go.Figure()
@@ -204,3 +273,34 @@ if selected_stocks and hist_data:
         legend=dict(orientation="h", yanchor="bottom", y=1.02),
     )
     st.plotly_chart(fig_norm, use_container_width=True)
+
+    # 정규화 차트 + 전체 데이터 통합 다운로드
+    col_png, col_all_csv, col_all_xlsx, _ = st.columns([1, 1, 1, 4])
+    with col_png:
+        st.download_button(
+            label="⬇ 차트 PNG",
+            data=fig_to_png(fig_norm),
+            file_name=f"정규화비교_{selected_period_label}.png",
+            mime="image/png",
+        )
+
+    # 전체 종목 데이터를 하나의 파일로 합치기
+    combined_df = pd.concat(
+        {name: hist_data[name]["Close"] for name in selected_stocks if name in hist_data},
+        axis=1,
+    )
+    combined_df.columns.name = None
+    with col_all_csv:
+        st.download_button(
+            label="⬇ 전체 CSV",
+            data=to_csv(combined_df),
+            file_name=f"전체종목_{selected_period_label}.csv",
+            mime="text/csv",
+        )
+    with col_all_xlsx:
+        st.download_button(
+            label="⬇ 전체 Excel",
+            data=to_excel({name: hist_data[name] for name in selected_stocks if name in hist_data}),
+            file_name=f"전체종목_{selected_period_label}.xlsx",
+            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        )
